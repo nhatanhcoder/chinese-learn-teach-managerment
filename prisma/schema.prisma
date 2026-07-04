@@ -1,0 +1,456 @@
+// prisma/schema.prisma
+// PostgreSQL schema for HSK Learning Platform
+// See: DATABASE_SCHEMA.md for full specification
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ───────────────────────────────────────────────────────────────────
+
+enum UserRole {
+  admin
+  teacher
+  student
+}
+
+enum UserStatus {
+  pending
+  active
+  suspended
+}
+
+enum PreferredLanguage {
+  vi
+  en
+  zh
+}
+
+enum ClassStatus {
+  active
+  archived
+}
+
+enum EnrollmentStatus {
+  active
+  dropped
+}
+
+enum SkillType {
+  listening
+  reading
+  writing
+  mixed
+}
+
+enum AssignmentType {
+  homework
+  mock_test
+}
+
+enum AssignmentStatus {
+  active
+  closed
+  deleted
+}
+
+enum AttemptStatus {
+  in_progress
+  submitted
+  graded
+}
+
+enum NotificationType {
+  new_assignment
+  deadline_reminder
+  graded
+  weak_student_alert
+  account_approved
+  account_suspended
+}
+
+// ─── Models ──────────────────────────────────────────────────────────────────
+
+model User {
+  id                String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email             String            @unique @db.VarChar(255)
+  passwordHash      String            @map("password_hash") @db.VarChar(255)
+  fullName          String            @map("full_name") @db.VarChar(150)
+  role              UserRole
+  status            UserStatus        @default(pending)
+  hskLevel          Int?              @map("hsk_level") @db.SmallInt
+  avatarUrl         String?           @map("avatar_url") @db.VarChar(500)
+  preferredLanguage PreferredLanguage @default(vi) @map("preferred_language")
+  createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt         DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  // Relations
+  classesAsTeacher    Class[]              @relation("TeacherClasses")
+  enrollments         ClassEnrollment[]    @relation("StudentEnrollments")
+  assignmentsCreated  Assignment[]         @relation("AssignmentCreator")
+  attempts            Attempt[]            @relation("StudentAttempts")
+  skillScores         SkillScore[]         @relation("UserSkillScores")
+  notificationsReceived Notification[]     @relation("RecipientNotifications")
+  notificationsSent   Notification[]       @relation("SenderNotifications")
+  sessionsAsTeacher   ClassSession[]       @relation("TeacherSessions")
+  sessionsApproved    ClassSession[]       @relation("ApprovedSessions")
+  attendances         SessionAttendance[]  @relation("StudentAttendances")
+  payRates            TeacherPayRate[]     @relation("TeacherPayRates")
+  payrollPeriods      PayrollPeriod[]      @relation("TeacherPayrollPeriods")
+  tuitionRates        StudentTuitionRate[] @relation("StudentTuitionRates")
+  invoices            StudentInvoice[]     @relation("StudentInvoices")
+
+  @@index([role, status])
+  @@index([status])
+  @@map("users")
+}
+
+model Class {
+  id             String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  teacherId      String      @map("teacher_id") @db.Uuid
+  name           String      @db.VarChar(255)
+  hskLevel       Int         @map("hsk_level") @db.SmallInt
+  enrollmentCode String      @unique @map("enrollment_code") @db.Char(8)
+  status         ClassStatus @default(active)
+  createdAt      DateTime    @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt      DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  // Relations
+  teacher     User              @relation("TeacherClasses", fields: [teacherId], references: [id])
+  enrollments ClassEnrollment[]
+  assignments Assignment[]
+  skillScores SkillScore[]
+  sessions     ClassSession[]
+  tuitionRates StudentTuitionRate[] @relation("ClassTuitionRates")
+  invoices     StudentInvoice[]     @relation("ClassInvoices")
+
+  @@index([teacherId])
+  @@index([teacherId, status])
+  @@map("classes")
+}
+
+model ClassEnrollment {
+  id         String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  classId    String           @map("class_id") @db.Uuid
+  studentId  String           @map("student_id") @db.Uuid
+  status     EnrollmentStatus @default(active)
+  enrolledAt DateTime         @default(now()) @map("enrolled_at") @db.Timestamptz()
+  updatedAt  DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  class   Class @relation(fields: [classId], references: [id])
+  student User  @relation("StudentEnrollments", fields: [studentId], references: [id])
+
+  @@unique([classId, studentId])
+  @@index([studentId, status])
+  @@index([classId, status])
+  @@map("class_enrollments")
+}
+
+model Assignment {
+  id                 String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  classId            String           @map("class_id") @db.Uuid
+  createdBy          String           @map("created_by") @db.Uuid
+  title              String           @db.VarChar(255)
+  skillType          SkillType        @map("skill_type")
+  hskLevel           Int              @map("hsk_level") @db.SmallInt
+  type               AssignmentType   @default(homework)
+  timeLimitMinutes   Int?             @map("time_limit_minutes")
+  questionIds        Json             @default("[]") @map("question_ids")
+  dueDate            DateTime?        @map("due_date") @db.Timestamptz()
+  status             AssignmentStatus @default(active)
+  createdAt          DateTime         @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt          DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  class     Class     @relation(fields: [classId], references: [id])
+  creator   User      @relation("AssignmentCreator", fields: [createdBy], references: [id])
+  attempts  Attempt[]
+
+  @@index([classId])
+  @@index([createdBy])
+  @@index([status])
+  @@map("assignments")
+}
+
+model Attempt {
+  id           String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  assignmentId String        @map("assignment_id") @db.Uuid
+  studentId    String        @map("student_id") @db.Uuid
+  status       AttemptStatus @default(in_progress)
+  totalScore   Decimal?      @map("total_score") @db.Decimal(5, 2)
+  startedAt    DateTime      @default(now()) @map("started_at") @db.Timestamptz()
+  submittedAt  DateTime?     @map("submitted_at") @db.Timestamptz()
+  gradedAt     DateTime?     @map("graded_at") @db.Timestamptz()
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt    DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  assignment Assignment      @relation(fields: [assignmentId], references: [id])
+  student    User            @relation("StudentAttempts", fields: [studentId], references: [id])
+  answers    AttemptAnswer[]
+
+  @@unique([assignmentId, studentId])
+  @@index([studentId])
+  @@index([status])
+  @@index([assignmentId, status])
+  @@map("attempts")
+}
+
+model AttemptAnswer {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  attemptId       String    @map("attempt_id") @db.Uuid
+  questionId      String    @map("question_id") @db.VarChar(24) // MongoDB ObjectId
+  answer          String?
+  isCorrect       Boolean?  @map("is_correct")
+  score           Decimal?  @db.Decimal(5, 2)
+  teacherFeedback String?   @map("teacher_feedback")
+  answeredAt      DateTime  @default(now()) @map("answered_at") @db.Timestamptz()
+  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  attempt Attempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+
+  @@unique([attemptId, questionId])
+  @@index([attemptId])
+  @@map("attempt_answers")
+}
+
+model SkillScore {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  classId       String    @map("class_id") @db.Uuid
+  skill         SkillType
+  weekNumber    Int       @map("week_number") @db.SmallInt
+  year          Int       @db.SmallInt
+  avgScore      Decimal   @map("avg_score") @db.Decimal(5, 2)
+  totalAttempts Int       @default(0) @map("total_attempts")
+  calculatedAt  DateTime  @default(now()) @map("calculated_at") @db.Timestamptz()
+
+  user  User  @relation("UserSkillScores", fields: [userId], references: [id])
+  class Class @relation(fields: [classId], references: [id])
+
+  @@unique([userId, classId, skill, weekNumber, year])
+  @@index([userId, year])
+  @@index([classId, year])
+  @@map("skill_scores")
+}
+
+model Notification {
+  id            String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  recipientId   String           @map("recipient_id") @db.Uuid
+  senderId      String?          @map("sender_id") @db.Uuid
+  type          NotificationType
+  message       String           @db.VarChar(500)
+  referenceId   String?          @map("reference_id") @db.Uuid
+  referenceType String?          @map("reference_type") @db.VarChar(50)
+  readAt        DateTime?        @map("read_at") @db.Timestamptz()
+  createdAt     DateTime         @default(now()) @map("created_at") @db.Timestamptz()
+
+  recipient User  @relation("RecipientNotifications", fields: [recipientId], references: [id], onDelete: Cascade)
+  sender    User? @relation("SenderNotifications", fields: [senderId], references: [id], onDelete: SetNull)
+
+  @@index([recipientId])
+  @@index([createdAt(sort: Desc)])
+  @@map("notifications")
+}
+
+model ApiQuotaLog {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  logDate      DateTime @unique @map("log_date") @db.Date
+  totalCalls   Int      @default(0) @map("total_calls")
+  cacheHits    Int      @default(0) @map("cache_hits")
+  cacheMisses  Int      @default(0) @map("cache_misses")
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  @@map("api_quota_log")
+}
+
+// ─── Attendance & Sessions Enums & Models ────────────────────────────────────
+
+enum SessionStatus {
+  scheduled
+  completed_pending
+  approved
+  rejected
+  paid
+}
+
+enum AttendanceStatus {
+  present
+  absent_excused
+  absent_unexcused
+}
+
+model ClassSession {
+  id                String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  classId           String         @map("class_id") @db.Uuid
+  teacherId         String         @map("teacher_id") @db.Uuid
+  sessionDate       DateTime       @map("session_date") @db.Date
+  startTime         DateTime       @map("start_time") @db.Time
+  endTime           DateTime       @map("end_time") @db.Time
+  actualStartTime   DateTime?      @map("actual_start_time") @db.Timestamptz()
+  actualEndTime     DateTime?      @map("actual_end_time") @db.Timestamptz()
+  status            SessionStatus  @default(scheduled)
+  lessonTopic       String?        @map("lesson_topic") @db.VarChar(255)
+  notes             String?        @db.Text
+  rejectedReason    String?        @map("rejected_reason") @db.Text
+  submittedAt       DateTime?      @map("submitted_at") @db.Timestamptz()
+  approvedBy        String?        @map("approved_by") @db.Uuid
+  approvedAt        DateTime?      @map("approved_at") @db.Timestamptz()
+  createdAt         DateTime       @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt         DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  class          Class                   @relation(fields: [classId], references: [id])
+  teacher        User                    @relation("TeacherSessions", fields: [teacherId], references: [id])
+  approver       User?                   @relation("ApprovedSessions", fields: [approvedBy], references: [id])
+  attendances    SessionAttendance[]
+  payrollSession PayrollPeriodSession?
+
+  @@index([classId, sessionDate])
+  @@index([teacherId, sessionDate])
+  @@index([status])
+  @@map("class_sessions")
+}
+
+model SessionAttendance {
+  id         String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  sessionId  String           @map("session_id") @db.Uuid
+  studentId  String           @map("student_id") @db.Uuid
+  status     AttendanceStatus
+  note       String?          @db.Text
+  createdAt  DateTime         @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt  DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  session ClassSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  student User         @relation("StudentAttendances", fields: [studentId], references: [id])
+
+  @@unique([sessionId, studentId])
+  @@map("session_attendance")
+}
+
+// ─── Payroll Enums & Models ──────────────────────────────────────────────────
+
+enum PayRateType {
+  per_session
+  per_hour
+}
+
+enum PayrollStatus {
+  draft
+  finalized
+  paid
+}
+
+model TeacherPayRate {
+  id            String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  teacherId     String      @map("teacher_id") @db.Uuid
+  rateType      PayRateType @map("rate_type")
+  rateAmount    Decimal     @map("rate_amount") @db.Decimal(12, 2)
+  effectiveFrom DateTime    @map("effective_from") @db.Date
+  effectiveTo   DateTime?   @map("effective_to") @db.Date
+  createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt     DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  teacher User @relation("TeacherPayRates", fields: [teacherId], references: [id])
+
+  @@map("teacher_pay_rates")
+}
+
+model PayrollPeriod {
+  id            String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  teacherId     String        @map("teacher_id") @db.Uuid
+  periodStart   DateTime      @map("period_start") @db.Date
+  periodEnd     DateTime      @map("period_end") @db.Date
+  totalSessions Int           @default(0) @map("total_sessions")
+  totalHours    Decimal       @default(0.00) @map("total_hours") @db.Decimal(5, 2)
+  totalAmount   Decimal       @default(0.00) @map("total_amount") @db.Decimal(12, 2)
+  status        PayrollStatus @default(draft)
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt     DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  teacher  User                   @relation("TeacherPayrollPeriods", fields: [teacherId], references: [id])
+  sessions PayrollPeriodSession[]
+
+  @@map("payroll_periods")
+}
+
+model PayrollPeriodSession {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  payrollPeriodId String   @map("payroll_period_id") @db.Uuid
+  sessionId       String   @unique @map("session_id") @db.Uuid
+  hoursCounted    Decimal  @default(0.00) @map("hours_counted") @db.Decimal(5, 2)
+  rateSnapshot    Decimal  @map("rate_snapshot") @db.Decimal(12, 2)
+  amount          Decimal  @map("amount") @db.Decimal(12, 2)
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  payrollPeriod PayrollPeriod @relation(fields: [payrollPeriodId], references: [id], onDelete: Cascade)
+  session       ClassSession  @relation(fields: [sessionId], references: [id])
+
+  @@map("payroll_period_sessions")
+}
+
+// ─── Student Tuition Enums & Models ──────────────────────────────────────────
+
+enum InvoiceStatus {
+  unpaid
+  partially_paid
+  paid
+  void
+}
+
+model StudentTuitionRate {
+  id            String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  studentId     String      @map("student_id") @db.Uuid
+  classId       String      @map("class_id") @db.Uuid
+  rateType      PayRateType @map("rate_type")
+  rateAmount    Decimal     @map("rate_amount") @db.Decimal(12, 2)
+  effectiveFrom DateTime    @map("effective_from") @db.Date
+  effectiveTo   DateTime?   @map("effective_to") @db.Date
+  createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt     DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  student User  @relation("StudentTuitionRates", fields: [studentId], references: [id])
+  class   Class @relation("ClassTuitionRates", fields: [classId], references: [id])
+
+  @@unique([studentId, classId, effectiveFrom])
+  @@map("student_tuition_rates")
+}
+
+model StudentInvoice {
+  id            String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  studentId     String        @map("student_id") @db.Uuid
+  classId       String        @map("class_id") @db.Uuid
+  invoiceDate   DateTime      @map("invoice_date") @db.Date
+  periodStart   DateTime      @map("period_start") @db.Date
+  periodEnd     DateTime      @map("period_end") @db.Date
+  totalSessions Int           @default(0) @map("total_sessions")
+  totalHours    Decimal       @default(0.00) @map("total_hours") @db.Decimal(5, 2)
+  totalAmount   Decimal       @default(0.00) @map("total_amount") @db.Decimal(12, 2)
+  status        InvoiceStatus @default(unpaid)
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt     DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  student  User             @relation("StudentInvoices", fields: [studentId], references: [id])
+  class    Class            @relation("ClassInvoices", fields: [classId], references: [id])
+  payments TuitionPayment[]
+
+  @@map("student_invoices")
+}
+
+model TuitionPayment {
+  id                   String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  invoiceId            String   @map("invoice_id") @db.Uuid
+  paymentDate          DateTime @map("payment_date") @db.Date
+  amount               Decimal  @map("amount") @db.Decimal(12, 2)
+  paymentMethod        String   @map("payment_method") @db.VarChar(50)
+  transactionReference String?  @map("transaction_reference") @db.VarChar(100)
+  note                 String?  @db.Text
+  createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt            DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
+
+  invoice StudentInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@map("tuition_payments")
+}
